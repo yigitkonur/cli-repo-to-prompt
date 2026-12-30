@@ -1,58 +1,45 @@
-import { readFileSync, statSync } from 'node:fs';
-import { basename, extname } from 'node:path';
-import type { FileInfo, ScanConfig } from '../types/index.js';
+import { open } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { posix } from 'node:path';
+import type { FileInfo, ScanConfig, SkippedPath } from '../types/index.js';
 import { getLanguage } from '../constants/languages.js';
-import { getRelativePath } from './scanner.js';
 
-export function readFiles(paths: string[], config: ScanConfig): FileInfo[] {
-  const results: FileInfo[] = [];
-
-  for (const absPath of paths) {
-    try {
-      let content = readFileSync(absPath, 'utf-8');
-      const originalLen = content.length;
-      let truncated = false;
-
-      // Truncate if needed
-      if (config.truncateLargeFiles && config.maxFileChars && originalLen > config.maxFileChars) {
-        content = content.slice(0, config.maxFileChars);
-        content += `\n\n... [TRUNCATED: ${originalLen.toLocaleString()} → ${config.maxFileChars.toLocaleString()} chars]`;
-        truncated = true;
-      }
-
-      const lines = content ? content.split('\n').length : 0;
-      const name = basename(absPath);
-      const ext = extname(absPath);
-      const language = getLanguage(name, ext);
-
-      const stat = statSync(absPath);
-
-      results.push({
-        relativePath: getRelativePath(absPath, config.rootDir),
-        absolutePath: absPath,
-        content,
-        sizeBytes: stat.size,
-        lineCount: lines,
-        charCount: content.length,
-        language,
-        percentage: 0, // Calculated later
-        wasTruncated: truncated,
-      });
-    } catch (error) {
-      const relPath = getRelativePath(absPath, config.rootDir);
-      results.push({
-        relativePath: relPath,
-        absolutePath: absPath,
-        content: `# Error reading file: ${error instanceof Error ? error.message : String(error)}`,
-        sizeBytes: 0,
-        lineCount: 0,
-        charCount: 0,
-        language: 'text',
-        percentage: 0,
-        wasTruncated: false,
-      });
+// Check limits on the same file descriptor we read. The default byte limit
+// applies before decoding, and character limits apply to decoded source.
+export async function readSource(
+  absolutePath: string, relativePath: string, config: ScanConfig
+): Promise<FileInfo | SkippedPath> {
+  const handle = await open(absolutePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) return { path: relativePath, reason: 'non-file' };
+    if (config.maxSizeBytes && stat.size > config.maxSizeBytes) {
+      return { path: relativePath, reason: 'byte-limit' };
     }
-  }
 
-  return results;
+    const buffer = await handle.readFile();
+    if (!config.includeBinary && buffer.includes(0)) return { path: relativePath, reason: 'binary' };
+
+    let content = buffer.toString('utf8');
+    const limit = config.maxFileChars;
+    let wasTruncated = false;
+    if (limit && content.length > limit) {
+      if (config.skipLargeFiles) return { path: relativePath, reason: 'char-limit' };
+      if (config.truncateLargeFiles) {
+        const end = /[\uD800-\uDBFF]/.test(content[limit - 1]!) ? limit - 1 : limit;
+        const marker = `... [TRUNCATED: ${content.length.toLocaleString('en-US')} → ${end.toLocaleString('en-US')} chars]`;
+        content = content.slice(0, end) + '\n\n' + marker;
+        wasTruncated = true;
+      }
+    }
+    return {
+      relativePath, absolutePath, content, sizeBytes: buffer.length,
+      lineCount: content ? content.split('\n').length : 0,
+      charCount: content.length,
+      language: getLanguage(posix.basename(relativePath), posix.extname(relativePath)),
+      percentage: 0, wasTruncated,
+    };
+  } finally {
+    await handle.close();
+  }
 }

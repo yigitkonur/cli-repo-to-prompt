@@ -16,7 +16,7 @@ When working with AI coding assistants, you often need to share your project's c
 - 📋 **Clipboard Ready** — Copies to clipboard by default, ready to paste
 - 🌲 **Tree Visualization** — Beautiful project structure display
 - 🔍 **Tech Detection** — Automatically detects your stack
-- ⚡ **Fast** — Built on native ESM with fast-glob
+- 📦 **ESM library** — Scan once and render Markdown, JSON or a content-free preview
 
 ## Installation
 
@@ -35,6 +35,8 @@ repo-to-prompt .
 context .
 llmcontext .
 repocp .
+repo2prompt .
+repo2cp .
 ```
 
 ## Quick Start
@@ -96,7 +98,7 @@ cli-repo-to-prompt --include "*.py" --include-only
 # Exclude test files
 cli-repo-to-prompt --exclude "*.test.ts" --exclude "*.spec.ts"
 
-# Include data files (off by default)
+# Include data files and Markdown
 cli-repo-to-prompt --include-json --include-yaml --include-markdown
 
 # Limit depth
@@ -113,11 +115,50 @@ cli-repo-to-prompt --preview
 cli-repo-to-prompt --dry-run
 
 # JSON format
-cli-repo-to-prompt --format json
+cli-repo-to-prompt --format json --stdout
 
 # Show stats with output
 cli-repo-to-prompt --show-stats
 ```
+
+## Which files are selected?
+
+Quote globs so the shell passes them through. Put the project directory before variadic options like `--include`. Patterns without a slash match basenames at any visited depth. Slash patterns use paths relative to the scan root, with `/` separators. Patterns match dotfiles. Use `--explain` to see skipped files and pruned directories on stderr.
+
+```bash
+# Include a normally skipped manifest and test sources, except snapshots
+repo2prompt . --include package.json "tests/**" --exclude "**/*.snap" --explain --stdout
+
+# Export only tracked TypeScript, with counts on stderr
+repo2prompt . --use-git --include-extension ts tsx --include-only --show-stats -o context.md
+```
+
+1. The walker stays under the root, skips symlinks and VCS metadata, enforces depth and omits the current `-o` destination. Repeating an export to that file won't include its previous contents.
+2. Explicit exclusions and applicable `.gitignore` rules win over inclusions. Nested ignore files can override parent patterns inside reachable directories. Use `--no-gitignore` to disable those rules. `--use-git` independently requires a tracked path, even with `--no-gitignore`. Git errors stop the scan.
+3. Common credential names require a literal root-relative include. This covers `.env` and `.env.*` except `.env.example` and `.env.sample`, common SSH keys, `.npmrc`, `.netrc`, `credentials.json` and key containers such as `*.pem`. A glob or type flag alone cannot opt them in. This is a filename heuristic. Review content before sharing it.
+4. Includes override ordinary defaults. To open a skipped directory, use a matching path pattern such as `tests/**` or `docs/**/*.md`. Dependency directories like `node_modules` must be named in the pattern. Only matching files in skipped directories are added. `--include-only` requires an include pattern or extension. Type flags operate on defaults, so use `--include package.json` to override the manifest skip.
+5. Byte, binary and optional character limits apply even to explicitly included files. Binary detection checks for NUL bytes. With `--include-binary`, bytes are decoded as UTF-8 and may lose information. Explicitly include files with normally skipped extensions as well.
+
+The default ordering prioritizes READMEs and common project files, then shallower paths. A majority of numbered filenames like `01_intro.ts` switches to numeric ordering. Ties use deterministic paths. JSON `project.scanned` counts regular files encountered before per-file filters, excluding the output file and descendants of pruned directories.
+
+## Library
+
+```js
+import { scanProject, renderContext } from '@yigitkonur/cli-repo-to-prompt';
+
+const result = await scanProject('./project', {
+  include: ['*.ts', 'package.json'],
+  includeOnly: true,
+  maxSize: '2M',
+  output: 'context.md',
+});
+
+const { content, summary } = renderContext(result, { lineNumbers: true });
+const preview = renderContext(result, { format: 'json', preview: true });
+console.log(result.skipped, summary, preview.content);
+```
+
+`scanProject(root, options)` reads a local directory and returns a promise for a `ScanResult`. Scan options mirror the CLI filters in camelCase, with arrays for globs and extensions. `output` only excludes a destination resolved from the working directory. The library never writes it, prompts, clones or touches the clipboard. `renderContext` returns two strings, `content` and a source-free `summary`, from the in-memory result. A preview still reads files for accurate counts. The package exports TypeScript types including `ScanOptions`, `RenderOptions` and `ScanResult`.
 
 ## Options
 
@@ -134,9 +175,14 @@ cli-repo-to-prompt --show-stats
 |--------|-------------|
 | `--include <pattern>` | Include glob pattern |
 | `--exclude <pattern>` | Exclude glob pattern |
+| `--include-extension <ext...>` | Include extensions with or without a leading dot |
+| `--exclude-extension <ext...>` | Exclude extensions at any depth |
 | `--include-only` | Only include matching patterns |
-| `--max-size <size>` | Max file size (default: `2M`) |
-| `--max-depth <n>` | Max directory depth |
+| `--max-size <size>` | Whole bytes or K/M/G in powers of 1024, default `2M`, zero disables |
+| `--max-depth <n>` | Max depth, `0` and `1` both scan only the root |
+| `--max-file-chars <n>` | Character limit in UTF-16 units, default 50000, zero disables |
+| `--skip-large-files` | Skip files over the character limit |
+| `--truncate-large-files` | Truncate instead of skipping, with a marker |
 | `--include-binary` | Include binary files |
 
 ### File Types
@@ -154,6 +200,7 @@ cli-repo-to-prompt --show-stats
 ### Git
 | Option | Description |
 |--------|-------------|
+| `--gitignore-only` | Apply .gitignore without requiring Git tracking (default) |
 | `--no-gitignore` | Ignore .gitignore |
 | `--use-git` | Only include git-tracked files |
 
@@ -163,12 +210,17 @@ cli-repo-to-prompt --show-stats
 | `--preview` | Preview files without content |
 | `--dry-run` | Show stats only |
 | `--interactive` | Interactive configuration |
+| `--explain` | Print skipped paths and reasons to stderr |
+| `--show-stats` | Include summary on stderr with stdout |
+| `-n, --line-numbers` | Number source lines in Markdown |
 | `--sort-alpha` | Sort alphabetically |
 | `--check-updates` | Check for updates |
 
+Use one character-limit action at a time. Both are off by default. Choose `--stdout` or `--no-clipboard` for pipelines. The payload matches file output byte for byte, without an extra newline. File output takes priority and uses a temporary sibling followed by rename. Existing symlinks and non-regular destinations are rejected. Empty selections yield an empty JSON file list or a Markdown message and leave the clipboard unchanged. First-run setup and interactive configuration require terminal input and output.
+
 ## Output Example
 
-```markdown
+````markdown
 # 📁 Project Context
 *Directory: `~/my-project`*
 
@@ -192,15 +244,15 @@ cli-repo-to-prompt --show-stats
 ### 📘 `src/index.ts`
 *50 lines • 1,234 chars*
 
-\`\`\`typescript
+```typescript
 // Your code here...
-\`\`\`
 ```
+````
 
 ## Requirements
 
-- **Node.js 18+**
-- **git** (for GitHub cloning)
+- **Node.js** `^20.17.0 || ^22.13.0 || >=23.5.0`
+- **git** (for GitHub cloning and `--use-git`)
 
 ## License
 

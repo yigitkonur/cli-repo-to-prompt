@@ -69,7 +69,7 @@ function fileContains(path: string, needle: string): boolean {
 
 export async function ensureFirstRunSetup(commandName: string): Promise<void> {
   if (process.env.CLI_REPO_TO_PROMPT_SKIP_SETUP === '1') return;
-  if (!process.stdin.isTTY) return;
+  if (!process.stdin.isTTY || !process.stdout.isTTY) return;
 
   const existing = readConfig();
   if (existing?.completed) return;

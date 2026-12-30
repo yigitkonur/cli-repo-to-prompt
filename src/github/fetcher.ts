@@ -1,107 +1,38 @@
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { simpleGit } from 'simple-git';
-import ora from 'ora';
+import { promisify } from 'node:util';
 import type { GitHubRepo } from '../types/index.js';
 import { getCloneUrl, getDisplayName } from './parser.js';
 
-const tempDirs: string[] = [];
-let cleanupRegistered = false;
+const git = promisify(execFile);
 
-function registerCleanup(): void {
-  if (!cleanupRegistered) {
-    process.on('exit', cleanupAll);
-    process.on('SIGINT', () => {
-      cleanupAll();
-      process.exit(130);
-    });
-    process.on('SIGTERM', () => {
-      cleanupAll();
-      process.exit(143);
-    });
-    cleanupRegistered = true;
-  }
-}
-
-function cleanupAll(): void {
-  for (const dir of tempDirs) {
-    try {
-      if (existsSync(dir)) {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
-}
-
-export async function fetchRepository(repo: GitHubRepo, keepGit = false): Promise<string> {
-  registerCleanup();
-
-  const spinner = ora(`Cloning ${getDisplayName(repo)}...`).start();
-
-  // Create temp directory
-  const tempDir = mkdtempSync(join(tmpdir(), `cli-repo-to-prompt-${repo.name}-`));
-  tempDirs.push(tempDir);
-
-  const clonePath = join(tempDir, repo.name);
-  const cloneUrl = getCloneUrl(repo);
-
+export async function withRepository<T>(repo: GitHubRepo, scan: (path: string) => Promise<T>): Promise<T> {
+  const temp = await mkdtemp(join(tmpdir(), 'cli-repo-to-prompt-'));
+  const root = join(temp, 'source');
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  process.once('SIGINT', cancel);
+  process.once('SIGTERM', cancel);
   try {
-    const git = simpleGit();
-
-    const cloneOptions = ['--depth', '1', '--single-branch'];
-    if (repo.branch) {
-      cloneOptions.push('--branch', repo.branch);
-    }
-
-    await git.clone(cloneUrl, clonePath, cloneOptions);
-
-    // Remove .git directory unless keepGit is true
-    if (!keepGit) {
-      const gitDir = join(clonePath, '.git');
-      if (existsSync(gitDir)) {
-        rmSync(gitDir, { recursive: true, force: true });
-      }
-    }
-
-    spinner.succeed('Cloned to temporary directory');
-    return clonePath;
-  } catch (error) {
-    spinner.fail('Failed to clone repository');
-
-    const message = error instanceof Error ? error.message : String(error);
-
-    if (message.includes('not found') || message.includes('Repository not found')) {
-      throw new Error(
-        `Repository '${repo.owner}/${repo.name}' not found. ` +
-          'Please check the owner/repo name and ensure it\'s public.'
-      );
-    }
-
-    if (message.includes('Could not find remote branch')) {
-      throw new Error(
-        `Branch '${repo.branch}' not found in ${repo.owner}/${repo.name}. ` +
-          'Please check the branch name.'
-      );
-    }
-
-    throw new Error(`Failed to clone repository: ${message}`);
-  }
-}
-
-export function cleanupRepository(path: string): void {
-  const index = tempDirs.findIndex((dir) => path.startsWith(dir));
-  if (index !== -1) {
-    const dir = tempDirs[index]!;
+    const args = ['clone', '--depth', '1', '--single-branch'];
+    if (repo.branch) args.push('--branch', repo.branch);
+    args.push('--', getCloneUrl(repo), root);
     try {
-      if (existsSync(dir)) {
-        rmSync(dir, { recursive: true, force: true });
-      }
-      tempDirs.splice(index, 1);
-    } catch {
-      // Ignore cleanup errors
+      await git('git', args, {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+        signal: controller.signal,
+      });
+    } catch (error) {
+      throw new Error(`Failed to clone ${getDisplayName(repo)}: ${error instanceof Error ? error.message : error}`);
     }
+    const result = await scan(root);
+    controller.signal.throwIfAborted();
+    return result;
+  } finally {
+    process.off('SIGINT', cancel);
+    process.off('SIGTERM', cancel);
+    await rm(temp, { recursive: true, force: true });
   }
 }

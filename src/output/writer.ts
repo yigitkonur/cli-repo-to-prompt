@@ -1,62 +1,47 @@
-import { writeFileSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
-import clipboard from 'clipboardy';
+import { lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import chalk from 'chalk';
-import type { ScanConfig } from '../types/index.js';
+import type { CLIOptions } from '../types/index.js';
 
-export async function writeOutput(
-  content: string,
-  summary: string,
-  config: ScanConfig
-): Promise<boolean> {
-  switch (config.outputMode) {
-    case 'file':
-      return writeToFile(content, summary, config.outputFile);
-    case 'stdout':
-      return writeToStdout(content);
-    case 'clipboard':
-      return writeToClipboard(content, summary);
-    default:
-      return writeToStdout(content);
+async function writeToFile(output: string, content: string) {
+  const dir = dirname(output);
+  await mkdir(dir, { recursive: true });
+  const existing = await lstat(output).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (existing && !existing.isFile()) throw new Error(`Not a regular output file: ${output}`);
+
+  // Stage beside the destination so a failed export preserves the last complete file.
+  const temp = await mkdtemp(join(dir, '.repo-to-prompt-'));
+  try {
+    const file = join(temp, 'output');
+    await writeFile(file, content, { mode: existing ? existing.mode & 0o777 : 0o600 });
+    await rename(file, output);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
   }
 }
 
-function writeToFile(content: string, summary: string, outputFile?: string): boolean {
-  if (!outputFile) {
-    console.error(chalk.red('❌ No output file specified'));
-    return false;
-  }
-
-  try {
-    mkdirSync(dirname(outputFile), { recursive: true });
-    writeFileSync(outputFile, content, 'utf-8');
+export async function writeOutput(content: string, summary: string, options: CLIOptions) {
+  if (options.output) {
+    await writeToFile(options.output, content);
     console.error(summary);
-    console.error(chalk.green(`\n✅ Written to ${outputFile}`));
-    return true;
-  } catch (error) {
-    console.error(chalk.red(`❌ Error writing file: ${error instanceof Error ? error.message : String(error)}`));
-    return false;
+    console.error(chalk.green(`\n✅ Written to ${options.output}`));
+    return;
   }
-}
 
-function writeToStdout(content: string): boolean {
-  try {
-    console.log(content);
-    return true;
-  } catch (error) {
-    console.error(chalk.red(`❌ Error writing to stdout: ${error instanceof Error ? error.message : String(error)}`));
-    return false;
+  const copy = !options.stdout && !options.noClipboard;
+  if (copy || options.showStats) console.error(summary);
+  if (copy) {
+    try {
+      const { default: clipboard } = await import('clipboardy');
+      await clipboard.write(content);
+      console.error(chalk.green(`\n✅ ${content.length.toLocaleString()} chars copied to clipboard`));
+      return;
+    } catch {
+      console.error(chalk.yellow('⚠️ Clipboard not available, printing to stdout'));
+    }
   }
-}
-
-async function writeToClipboard(content: string, summary: string): Promise<boolean> {
-  try {
-    console.error(summary);
-    await clipboard.write(content);
-    console.error(chalk.green(`\n✅ ${content.length.toLocaleString()} chars copied to clipboard`));
-    return true;
-  } catch (error) {
-    console.error(chalk.yellow('⚠️ Clipboard not available, printing to stdout'));
-    return writeToStdout(content);
-  }
+  process.stdout.write(content);
 }

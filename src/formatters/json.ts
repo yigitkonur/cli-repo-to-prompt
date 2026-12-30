@@ -27,15 +27,15 @@ export function formatJson(result: ScanResult, includeContent = false): string {
     tech_stack: [...result.techStack],
   };
 
-  if (result.config.githubRepo) {
+  if (result.githubRepo) {
     projectInfo.github = {
-      owner: result.config.githubRepo.owner,
-      repo: result.config.githubRepo.name,
-      branch: result.config.githubRepo.branch,
-      url: `https://github.com/${result.config.githubRepo.owner}/${result.config.githubRepo.name}`,
+      owner: result.githubRepo.owner,
+      repo: result.githubRepo.name,
+      branch: result.githubRepo.branch,
+      url: `https://github.com/${result.githubRepo.owner}/${result.githubRepo.name}`,
     };
   } else {
-    projectInfo.root = result.config.rootDir;
+    projectInfo.root = result.rootDir;
   }
 
   const output = {

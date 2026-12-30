@@ -1,4 +1,4 @@
-import type { FileInfo, ScanResult, ScanConfig, TreeNode } from '../types/index.js';
+import type { FileInfo, ScanResult, ScanConfig, TreeNode, SkippedPath } from '../types/index.js';
 import { TECH_STACK_MAPPING } from '../constants/languages.js';
 import { AlwaysInclude } from '../constants/defaults.js';
 import { extname, dirname } from 'node:path';
@@ -7,7 +7,8 @@ export function analyzeProject(
   files: FileInfo[],
   config: ScanConfig,
   totalScanned: number,
-  duration: number
+  skipped: SkippedPath[],
+  started: number
 ): ScanResult {
   // Calculate percentages
   const totalChars = files.reduce((sum, f) => sum + f.charCount, 0);
@@ -28,66 +29,41 @@ export function analyzeProject(
   const tree = buildTree(sortedFiles);
 
   return {
-    config,
+    rootDir: config.rootDir,
+    skipped,
     files: sortedFiles,
     tree,
     totalScanned,
     techStack,
     keyDirs,
-    duration,
+    duration: (performance.now() - started) / 1000,
   };
 }
 
+function compare(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 function sortFiles(files: FileInfo[], config: ScanConfig): FileInfo[] {
-  if (config.sortAlphabetically) {
-    return [...files].sort((a, b) => a.relativePath.toLowerCase().localeCompare(b.relativePath.toLowerCase()));
-  }
-
-  // Check for numbered files
-  const numberedCount = files.filter((f) => /^\d+_/.test(f.relativePath.split('/').pop() ?? '')).length;
-  if (numberedCount > files.length / 2) {
-    return sortNumbered(files);
-  }
-
-  return sortByImportance(files);
-}
-
-function sortNumbered(files: FileInfo[]): FileInfo[] {
-  return [...files].sort((a, b) => {
-    const aName = a.relativePath.split('/').pop() ?? '';
-    const bName = b.relativePath.split('/').pop() ?? '';
-    const aMatch = /^(\d+)_/.exec(aName);
-    const bMatch = /^(\d+)_/.exec(bName);
-
-    if (aMatch && bMatch) {
-      return parseInt(aMatch[1]!, 10) - parseInt(bMatch[1]!, 10);
-    }
-    if (aMatch) return -1;
-    if (bMatch) return 1;
-    return aName.toLowerCase().localeCompare(bName.toLowerCase());
+  const entries = files.map(file => {
+    const path = file.relativePath;
+    const parts = path.split('/');
+    const name = parts.pop()!;
+    const number = /^(\d+)_/.exec(name);
+    return {
+      file, path, lower: path.toLowerCase(), name: name.toLowerCase(), depth: parts.length,
+      order: number ? Number(number[1]) : Infinity,
+      priority: /^readme/i.test(name) ? 0 : AlwaysInclude.has(name) ? 1 : 2,
+    };
   });
-}
-
-function sortByImportance(files: FileInfo[]): FileInfo[] {
-  return [...files].sort((a, b) => {
-    const aName = a.relativePath.split('/').pop() ?? '';
-    const bName = b.relativePath.split('/').pop() ?? '';
-    const aDepth = a.relativePath.split('/').length;
-    const bDepth = b.relativePath.split('/').length;
-
-    // README first
-    if (aName.toLowerCase().startsWith('readme')) return -1;
-    if (bName.toLowerCase().startsWith('readme')) return 1;
-
-    // AlwaysInclude files next
-    if (AlwaysInclude.has(aName) && !AlwaysInclude.has(bName)) return -1;
-    if (AlwaysInclude.has(bName) && !AlwaysInclude.has(aName)) return 1;
-
-    // Then by depth
-    if (aDepth !== bDepth) return aDepth - bDepth;
-
-    return aName.toLowerCase().localeCompare(bName.toLowerCase());
+  const numbered = entries.filter(e => e.order !== Infinity).length > files.length / 2;
+  entries.sort((a, b) => {
+    const byPath = compare(a.lower, b.lower) || compare(a.path, b.path);
+    if (config.sortAlpha) return byPath;
+    if (numbered) return a.order - b.order || compare(a.name, b.name) || byPath;
+    return a.priority - b.priority || a.depth - b.depth || compare(a.name, b.name) || byPath;
   });
+  return entries.map(e => e.file);
 }
 
 function detectTechStack(files: FileInfo[]): Set<string> {
@@ -123,76 +99,29 @@ function findKeyDirectories(files: FileInfo[]): string[] {
 }
 
 function buildTree(files: FileInfo[]): TreeNode[] {
-  const fileMap = new Map<string, FileInfo>();
-  for (const f of files) {
-    fileMap.set(f.relativePath, f);
-  }
-
-  // Collect all paths including parent directories
-  const allPaths = new Set<string>();
-  for (const f of files) {
-    allPaths.add(f.relativePath);
-    const parts = f.relativePath.split('/');
-    for (let i = 1; i < parts.length; i++) {
-      allPaths.add(parts.slice(0, i).join('/'));
-    }
-  }
-
-  // Build nested structure
-  type TreeDict = { [key: string]: TreeDict };
-  const treeDict: TreeDict = {};
-
-  for (const path of [...allPaths].sort()) {
-    const parts = path.split('/');
-    let current = treeDict;
-    for (const part of parts) {
-      if (!(part in current)) {
-        current[part] = {};
+  const roots: TreeNode[] = [];
+  const nodes = new Map<string, TreeNode>();
+  for (const file of files) {
+    let children = roots;
+    let path = '';
+    for (const name of file.relativePath.split('/')) {
+      path = path ? path + '/' + name : name;
+      let node = nodes.get(path);
+      if (!node) {
+        const isDir = path !== file.relativePath;
+        node = {
+          name, path, isDir, included: true, children: [],
+          lines: isDir ? 0 : file.lineCount,
+          chars: isDir ? 0 : file.charCount,
+          percentage: isDir ? 0 : file.percentage,
+        };
+        nodes.set(path, node);
+        children.push(node);
       }
-      current = current[part]!;
+      children = node.children;
     }
   }
-
-  // Convert to TreeNode
-  function convert(dict: TreeDict, currentPath: string): TreeNode[] {
-    const nodes: TreeNode[] = [];
-
-    for (const name of Object.keys(dict).sort()) {
-      const childDict = dict[name]!;
-      const path = currentPath ? `${currentPath}/${name}` : name;
-      const isDir = Object.keys(childDict).length > 0;
-
-      if (isDir) {
-        const children = convert(childDict, path);
-        const included = children.some((c) => c.included);
-        nodes.push({
-          name,
-          path,
-          isDir: true,
-          included,
-          children,
-          lines: 0,
-          chars: 0,
-          percentage: 0,
-        });
-      } else {
-        const file = fileMap.get(path);
-        const included = file !== undefined;
-        nodes.push({
-          name,
-          path,
-          isDir: false,
-          included,
-          children: [],
-          lines: file?.lineCount ?? 0,
-          chars: file?.charCount ?? 0,
-          percentage: file?.percentage ?? 0,
-        });
-      }
-    }
-
-    return nodes;
-  }
-
-  return convert(treeDict, '');
+  const byName = (a: TreeNode, b: TreeNode) => compare(a.name, b.name);
+  for (const node of nodes.values()) node.children.sort(byName);
+  return roots.sort(byName);
 }
