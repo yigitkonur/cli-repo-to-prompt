@@ -1,150 +1,133 @@
-import type { CLIOptions, ScanConfig, GitHubRepo, GitMode, OutputMode } from '../types/index.js';
-import { ExcludedDirs, Defaults } from '../constants/defaults.js';
+import { resolve } from 'node:path';
+import { z } from 'zod';
+import { Defaults } from '../constants/defaults.js';
 
-export function parseSize(sizeStr: string): number | undefined {
-  if (!sizeStr) return undefined;
+const flag = z.boolean().default(false);
+const patterns = z.array(z.string().min(1)).default([]);
+const limit = z.int().nonnegative();
+const sizePattern = /^(\d+)([kmg]?)$/i;
 
-  const normalized = sizeStr.trim().toLowerCase();
-  if (normalized === '0') return undefined;
-
-  const multipliers: Record<string, number> = {
-    k: 1024,
-    m: 1024 ** 2,
-    g: 1024 ** 3,
-  };
-
-  const lastChar = normalized.slice(-1);
-  if (lastChar in multipliers) {
-    const num = parseInt(normalized.slice(0, -1), 10);
-    if (!isNaN(num)) {
-      return num * multipliers[lastChar]!;
-    }
-  }
-
-  const num = parseInt(normalized, 10);
-  return isNaN(num) ? undefined : num;
+function bytes(size: string): number {
+  const match = sizePattern.exec(size.trim().toLowerCase());
+  if (!match) return NaN;
+  const [, count, unit] = match;
+  const units: Record<string, number> = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 };
+  return Number(count) * (unit ? units[unit]! : 1);
 }
 
-export function buildConfig(
-  rootDir: string,
-  options: CLIOptions,
-  githubRepo?: GitHubRepo
-): ScanConfig {
-  // Determine output mode
-  let outputMode: OutputMode;
-  if (options.output) {
-    outputMode = 'file';
-  } else if (options.stdout) {
-    outputMode = 'stdout';
-  } else if (options.noClipboard) {
-    outputMode = 'stdout';
-  } else {
-    outputMode = 'clipboard';
-  }
+const scanSchema = z.strictObject({
+  include: patterns,
+  exclude: patterns,
+  includeExtension: patterns,
+  excludeExtension: patterns,
+  includeOnly: flag,
+  maxSize: z.string().refine(value => Number.isSafeInteger(bytes(value)),
+    'Expected a whole byte count optionally followed by K, M or G').default(Defaults.MAX_SIZE),
+  maxDepth: limit.optional(),
+  includeBinary: flag,
+  noGitignore: flag,
+  useGit: flag,
+  includeJson: flag,
+  includeYaml: flag,
+  includeXml: flag,
+  includeHtml: flag,
+  includeCss: flag,
+  includeSql: flag,
+  includeCsv: flag,
+  includeMarkdown: flag,
+  maxFileChars: limit.default(Defaults.MAX_FILE_CHARS),
+  skipLargeFiles: flag,
+  truncateLargeFiles: flag,
+  sortAlpha: flag,
+  output: z.string().min(1).optional(),
+});
 
-  // Determine git mode
-  let gitMode: GitMode;
-  if (options.noGitignore) {
-    gitMode = 'none';
-  } else if (options.useGit) {
-    gitMode = 'full';
-  } else {
-    gitMode = 'gitignore';
-  }
+const renderSchema = z.strictObject({
+  format: z.enum(['markdown', 'json']).default(Defaults.OUTPUT_FORMAT),
+  preview: flag,
+  lineNumbers: flag,
+});
 
-  // Build excluded patterns
-  const excludedPatterns = new Set<string>();
-  for (const pattern of options.exclude) {
-    excludedPatterns.add(pattern);
-  }
-  for (const ext of options.excludeExtension) {
-    const normalized = ext.startsWith('.') ? ext : `.${ext}`;
-    excludedPatterns.add(`*${normalized}`);
-  }
+const cliSchema = z.strictObject({
+  ...scanSchema.shape,
+  ...renderSchema.shape,
+  stdout: flag,
+  noClipboard: flag,
+  gitignoreOnly: flag,
+  dryRun: flag,
+  interactive: flag,
+  showStats: flag,
+  explain: flag,
+  checkUpdates: flag,
+});
 
-  // Build included patterns
-  const includedPatterns = new Set<string>();
-  for (const pattern of options.include) {
-    includedPatterns.add(pattern);
-  }
-  for (const ext of options.includeExtension) {
-    const normalized = ext.startsWith('.') ? ext : `.${ext}`;
-    includedPatterns.add(`*${normalized}`);
-  }
+export type CLIOptions = z.output<typeof cliSchema>;
+export type ScanOptions = z.input<typeof scanSchema>;
+export type RenderOptions = z.input<typeof renderSchema>;
 
-  // Build type overrides
-  const typeOverrides = new Map<string, boolean>([
-    ['.json', options.includeJson],
-    ['.jsonc', options.includeJson],
-    ['.yaml', options.includeYaml],
-    ['.yml', options.includeYaml],
-    ['.xml', options.includeXml],
-    ['.html', options.includeHtml],
-    ['.htm', options.includeHtml],
-    ['.css', options.includeCss],
-    ['.sql', options.includeSql],
-    ['.csv', options.includeCsv],
-    ['.tsv', options.includeCsv],
-    ['.md', options.includeMarkdown],
-    ['.markdown', options.includeMarkdown],
-    ['.rst', options.includeMarkdown],
-  ]);
+function parse<T extends z.ZodType>(schema: T, input: unknown): z.output<T> {
+  const parsed = schema.safeParse(input);
+  if (parsed.success) return parsed.data;
+  const issue = parsed.error.issues[0]!;
+  const flag = String(issue.path[0] ?? 'options').replace(/[A-Z]/g, c => '-' + c.toLowerCase());
+  throw new Error(`Invalid --${flag}: ${issue.message}`);
+}
+
+export function parseCliOptions(opts: Record<string, unknown>): CLIOptions {
+  const { clipboard, gitignore, maxDepth, maxFileChars, ...rest } = opts;
+  return parse(cliSchema, {
+    ...rest, noClipboard: clipboard === false, noGitignore: gitignore === false,
+    maxDepth: parseInteger(maxDepth), maxFileChars: parseInteger(maxFileChars),
+  });
+}
+
+export function parseInteger(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  return /^\d+$/.test(String(value)) ? Number(value) : NaN;
+}
+
+export function parseRenderOptions(options: RenderOptions) {
+  return parse(renderSchema, options);
+}
+
+function validateSelection(opts: z.output<typeof scanSchema>) {
+  if (opts.includeOnly && !opts.include.length && !opts.includeExtension.length) {
+    throw new Error('--include-only requires --include or --include-extension');
+  }
+  if (opts.truncateLargeFiles && opts.skipLargeFiles) {
+    throw new Error('Choose either --skip-large-files or --truncate-large-files');
+  }
+  return opts;
+}
+
+// Commander, the wizard and library callers all go through the same validation.
+export function buildConfig(root: string, options: ScanOptions) {
+  const opts = validateSelection(parse(scanSchema, options));
+  const extensions = (list: string[]) => list.map(ext => '*.' + ext.replace(/^\./, ''));
+  const include = [...opts.include, ...extensions(opts.includeExtension)];
+
+  const types = new Set<string>();
+  if (opts.includeJson) types.add('.json').add('.jsonc');
+  if (opts.includeYaml) types.add('.yaml').add('.yml');
+  if (opts.includeXml) types.add('.xml');
+  if (opts.includeHtml) types.add('.html').add('.htm');
+  if (opts.includeCss) types.add('.css');
+  if (opts.includeSql) types.add('.sql');
+  if (opts.includeCsv) types.add('.csv').add('.tsv');
+  if (opts.includeMarkdown) types.add('.md').add('.markdown').add('.rst');
 
   return {
-    rootDir,
-    gitMode,
-    outputMode,
-    outputFile: options.output,
-    outputFormat: options.format,
-    maxSizeBytes: parseSize(options.maxSize),
-    maxFileChars: options.maxFileChars,
-    maxDepth: options.maxDepth,
-    includeBinary: options.includeBinary,
-    sortAlphabetically: options.sortAlpha,
-    lineNumbers: options.lineNumbers,
-    includeOnlyMode: options.includeOnly,
-    truncateLargeFiles: options.truncateLargeFiles,
-    skipLargeFiles: options.skipLargeFiles,
-    excludedDirs: new Set(ExcludedDirs),
-    excludedPatterns,
-    includedPatterns,
-    typeOverrides,
-    githubRepo,
+    ...opts,
+    rootDir: resolve(root),
+    maxSizeBytes: bytes(opts.maxSize),
+    include,
+    exclude: [...opts.exclude, ...extensions(opts.excludeExtension)],
+    types,
   };
 }
 
-export function getDefaultOptions(): CLIOptions {
-  return {
-    stdout: false,
-    noClipboard: false,
-    format: 'markdown',
-    exclude: [],
-    include: [],
-    includeOnly: false,
-    excludeExtension: [],
-    includeExtension: [],
-    maxSize: Defaults.MAX_SIZE,
-    includeBinary: false,
-    noGitignore: false,
-    gitignoreOnly: false,
-    useGit: false,
-    includeJson: false,
-    includeYaml: false,
-    includeXml: false,
-    includeHtml: false,
-    includeCss: false,
-    includeSql: false,
-    includeCsv: false,
-    includeMarkdown: true,
-    maxFileChars: Defaults.MAX_FILE_CHARS,
-    skipLargeFiles: false,
-    truncateLargeFiles: false,
-    preview: false,
-    dryRun: false,
-    interactive: false,
-    showStats: false,
-    sortAlpha: false,
-    lineNumbers: false,
-    checkUpdates: false,
-  };
+export type ScanConfig = ReturnType<typeof buildConfig>;
+
+export function scanOptionsFromCli(options: CLIOptions): ScanOptions {
+  return validateSelection(parse(scanSchema.strip(), options));
 }

@@ -1,79 +1,66 @@
-import { globby } from 'globby';
-import { lstatSync } from 'node:fs';
-import { relative } from 'node:path';
-import type { ScanConfig } from '../types/index.js';
+import { readdir, readFile, realpath } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
+import { ExcludedDirs } from '../constants/defaults.js';
+import type { FileInfo, ScanConfig, SkippedPath } from '../types/index.js';
+import { createFilter } from './filter.js';
+import { getTrackedFiles, scopedIgnore, type IgnoreMatcher } from './git.js';
+import { readSource } from './reader.js';
 
-export interface ScanStats {
-  totalScanned: number;
-  includedPaths: string[];
+async function existingOutput(root: string, output?: string) {
+  if (!output) return;
+  try {
+    return relative(await realpath(root), await realpath(output)).split(sep).join('/');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return;
+  }
 }
 
-export async function scanDirectory(config: ScanConfig): Promise<ScanStats> {
-  const { rootDir, maxDepth, excludedDirs, excludedPatterns, includedPatterns, includeOnlyMode } = config;
+export async function scanDirectory(config: ScanConfig) {
+  const output = await existingOutput(config.rootDir, config.output);
+  const tracked = config.useGit ? await getTrackedFiles(config.rootDir) : undefined;
+  const skipReason = createFilter(config, tracked);
+  const files: FileInfo[] = [];
+  const skipped: SkippedPath[] = [];
+  let totalScanned = 0;
 
-  // Build ignore patterns for globby
-  const ignorePatterns: string[] = [
-    ...Array.from(excludedDirs).map((dir) => `**/${dir}/**`),
-    ...Array.from(excludedPatterns),
-  ];
-
-  // Build include patterns
-  let patterns: string[];
-  if (includeOnlyMode && includedPatterns.size > 0) {
-    patterns = Array.from(includedPatterns);
-  } else {
-    patterns = ['**/*'];
-  }
-
-  try {
-    const globbyOptions: Parameters<typeof globby>[1] = {
-      cwd: rootDir,
-      gitignore: config.gitMode !== 'none',
-      ignore: ignorePatterns,
-      onlyFiles: true,
-      followSymbolicLinks: false,
-      absolute: true,
-      dot: true,
-    };
-
-    if (maxDepth !== undefined) {
-      globbyOptions.deep = maxDepth;
+  async function walk(dir: string, prefix: string, depth: number, parent: IgnoreMatcher, inDefaultDir: boolean) {
+    const entries = await readdir(dir, { withFileTypes: true });
+    entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+    let ignored = parent;
+    if (!config.noGitignore && entries.some(e => e.name === '.gitignore' && e.isFile())) {
+      ignored = scopedIgnore(parent, prefix, await readFile(join(dir, '.gitignore'), 'utf8'));
     }
 
-    const paths = await globby(patterns, globbyOptions);
-
-    // Filter out symlinks and apply additional filters
-    const includedPaths: string[] = [];
-    let totalScanned = 0;
-
-    for (const absPath of paths) {
-      totalScanned++;
-
-      try {
-        const stat = lstatSync(absPath);
-        if (stat.isSymbolicLink()) {
+    for (const entry of entries) {
+      const path = prefix + entry.name;
+      const absolutePath = join(dir, entry.name);
+      if (path === output) {
+        skipped.push({ path, reason: 'output' });
+        continue;
+      }
+      if (!entry.isFile() && !entry.isDirectory()) {
+        skipped.push({ path, reason: entry.isSymbolicLink() ? 'symlink' : 'non-file' });
+        continue;
+      }
+      if (entry.isFile()) totalScanned++;
+      const reason = skipReason(path, entry.isDirectory(), ignored, inDefaultDir);
+      if (reason) {
+        skipped.push({ path, reason });
+      } else if (entry.isDirectory()) {
+        if (config.maxDepth !== undefined && depth + 1 >= config.maxDepth) {
+          skipped.push({ path, reason: 'depth-limit' });
           continue;
         }
-
-        includedPaths.push(absPath);
-      } catch {
-        // Skip files we can't stat
+        await walk(absolutePath, path + '/', depth + 1, ignored, inDefaultDir || ExcludedDirs.has(entry.name));
+      } else {
+        const result = await readSource(absolutePath, path, config);
+        if ('reason' in result) skipped.push(result);
+        else files.push(result);
       }
     }
-
-    return {
-      totalScanned,
-      includedPaths,
-    };
-  } catch (error) {
-    throw new Error(`Failed to scan directory: ${error instanceof Error ? error.message : String(error)}`);
   }
-}
 
-export function getRelativePath(absPath: string, rootDir: string): string {
-  return relative(rootDir, absPath).split('\\').join('/');
-}
-
-export function toPosixPath(path: string): string {
-  return path.split('\\').join('/');
+  await walk(config.rootDir, '', 0, () => false, false);
+  return { files, skipped, totalScanned };
 }

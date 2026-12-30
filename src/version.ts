@@ -1,6 +1,7 @@
 import https from 'node:https';
+import { createRequire } from 'node:module';
 
-const VERSION = '1.1.2';
+const { version: VERSION } = createRequire(import.meta.url)('../package.json');
 
 interface UpdateInfo {
   current: string;

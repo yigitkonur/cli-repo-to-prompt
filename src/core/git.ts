@@ -1,50 +1,28 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { execSync } from 'node:child_process';
-import ignore, { type Ignore } from 'ignore';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import ignore from 'ignore';
 
-export function loadGitignore(rootDir: string): Ignore | null {
-  const gitignorePath = join(rootDir, '.gitignore');
-  
-  if (!existsSync(gitignorePath)) {
-    return null;
-  }
+const git = promisify(execFile);
 
+export async function getTrackedFiles(rootDir: string): Promise<Set<string>> {
   try {
-    const content = readFileSync(gitignorePath, 'utf-8');
-    const ig = ignore();
-    ig.add(content);
-    return ig;
-  } catch {
-    return null;
+    const { stdout } = await git('git', ['ls-files', '-z', '--cached', '--', '.'], {
+      cwd: rootDir, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+    });
+    return new Set(stdout.split('\0').filter(Boolean));
+  } catch (error) {
+    throw new Error(`git ls-files failed in ${rootDir}: ${error instanceof Error ? error.message : error}`);
   }
 }
 
-export function getTrackedFiles(rootDir: string): Set<string> | null {
-  try {
-    // Check if inside git work tree
-    execSync('git rev-parse --is-inside-work-tree', {
-      cwd: rootDir,
-      stdio: 'pipe',
-    });
+export type IgnoreMatcher = (path: string) => boolean;
 
-    // Get list of tracked files
-    const output = execSync('git ls-files', {
-      cwd: rootDir,
-      encoding: 'utf-8',
-      stdio: 'pipe',
-    });
-
-    const files = new Set<string>();
-    for (const line of output.split('\n')) {
-      const trimmed = line.trim();
-      if (trimmed) {
-        files.add(trimmed.replace(/\\/g, '/'));
-      }
-    }
-
-    return files;
-  } catch {
-    return null;
-  }
+// A nearer .gitignore overrides parent rules only if it matches this path.
+// Ignored directories are pruned before reading any rules inside them.
+export function scopedIgnore(parent: IgnoreMatcher, prefix: string, rules: string): IgnoreMatcher {
+  const matcher = ignore().add(rules);
+  return path => {
+    const { ignored, unignored } = matcher.test(path.slice(prefix.length));
+    return ignored || (!unignored && parent(path));
+  };
 }

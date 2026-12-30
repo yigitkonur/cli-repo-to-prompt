@@ -1,3 +1,4 @@
+import { parseInteger } from '../config/builder.js';
 import { input, select, checkbox } from '@inquirer/prompts';
 import type { CLIOptions } from '../types/index.js';
 
@@ -39,7 +40,7 @@ export async function runInteractiveConfig(options: CLIOptions, rootDir: string)
     message: 'Max directory depth (empty for unlimited)',
     default: options.maxDepth?.toString() ?? '',
   });
-  const maxDepth = maxDepthStr ? parseInt(maxDepthStr, 10) : undefined;
+  const maxDepth = maxDepthStr ? parseInteger(maxDepthStr) : undefined;
 
   // Output destination
   const destination = await select({
@@ -73,7 +74,7 @@ export async function runInteractiveConfig(options: CLIOptions, rootDir: string)
       includeHtml: fileTypes.includes('html'),
       includeCss: fileTypes.includes('css'),
       includeSql: fileTypes.includes('sql'),
-      maxDepth: isNaN(maxDepth ?? NaN) ? undefined : maxDepth,
+      maxDepth,
       output: outputFile,
       stdout: destination === 'stdout',
       noClipboard: destination !== 'clipboard',

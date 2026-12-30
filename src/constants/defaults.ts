@@ -87,7 +87,6 @@ export const AlwaysSkip = new Set([
   '.gitignore', '.dockerignore', '.npmignore',
   'package.json', 'package-lock.json', 'pnpm-lock.yaml',
   'yarn.lock', 'bun.lockb',
-  '.env', '.env.local', '.env.development', '.env.production',
   'LICENSE', 'LICENSE.md', 'LICENSE.txt',
   'CHANGELOG.md', 'CHANGELOG', 'HISTORY.md',
   '.prettierignore', '.eslintignore',

@@ -2,6 +2,7 @@ import type { ScanResult, FileInfo, TreeNode } from '../types/index.js';
 import { getDisplayName, getFullName } from '../github/parser.js';
 import { GLYPH_CHILD, GLYPH_LAST, GLYPH_PIPE, GLYPH_SPACE } from '../constants/defaults.js';
 import { homedir } from 'node:os';
+import { sep } from 'node:path';
 
 const LINE_NUMBERS_NOTE = '> Note: Line numbers are for reference only—not part of the source code.';
 
@@ -11,15 +12,15 @@ export function formatPreview(result: ScanResult): string {
   const totalLines = result.files.reduce((sum, f) => sum + f.lineCount, 0);
   const totalChars = result.files.reduce((sum, f) => sum + f.charCount, 0);
 
-  lines.push(`**Files:** ${result.files.length.toLocaleString()}`);
-  lines.push(`**Lines:** ${totalLines.toLocaleString()}`);
-  lines.push(`**Characters:** ${totalChars.toLocaleString()}`);
+  lines.push(`**Files:** ${result.files.length.toLocaleString('en-US')}`);
+  lines.push(`**Lines:** ${totalLines.toLocaleString('en-US')}`);
+  lines.push(`**Characters:** ${totalChars.toLocaleString('en-US')}`);
   lines.push('');
   lines.push('## File List');
   lines.push('```');
 
   for (const f of result.files) {
-    lines.push(`  ${f.relativePath} (${f.lineCount.toLocaleString()}L, ${f.charCount.toLocaleString()}C)`);
+    lines.push(`  ${displayPath(f.relativePath)} (${f.lineCount.toLocaleString('en-US')}L, ${f.charCount.toLocaleString('en-US')}C)`);
   }
 
   lines.push('```');
@@ -27,15 +28,15 @@ export function formatPreview(result: ScanResult): string {
 }
 
 export function formatSummary(result: ScanResult): string {
-  const sourceLine = result.config.githubRepo
-    ? `*GitHub: ${getDisplayName(result.config.githubRepo)}*`
-    : `*Directory: ${formatPath(result.config.rootDir)}*`;
+  const sourceLine = result.githubRepo
+    ? `*GitHub: ${getDisplayName(result.githubRepo)}*`
+    : `*Directory: ${displayPath(formatPath(result.rootDir))}*`;
 
   const lines: string[] = ['# 📁 Project Structure', sourceLine, ''];
 
   const tech = result.techStack.size > 0 ? [...result.techStack].join(', ') : 'Unknown';
   lines.push(`**Stack:** ${tech}`);
-  lines.push(`**Files:** ${result.files.length.toLocaleString()} of ${result.totalScanned.toLocaleString()} scanned`);
+  lines.push(`**Files:** ${result.files.length.toLocaleString('en-US')} of ${result.totalScanned.toLocaleString('en-US')} scanned`);
   lines.push('');
 
   lines.push('## Project Tree');
@@ -47,10 +48,10 @@ export function formatSummary(result: ScanResult): string {
   return lines.join('\n');
 }
 
-export function formatFull(result: ScanResult): string {
-  const sourceLine = result.config.githubRepo
-    ? `*GitHub: [\`${getDisplayName(result.config.githubRepo)}\`](https://github.com/${getFullName(result.config.githubRepo)})*`
-    : `*Directory: \`${formatPath(result.config.rootDir)}\`*`;
+export function formatFull(result: ScanResult, lineNumbers: boolean): string {
+  const sourceLine = result.githubRepo
+    ? `*GitHub: [${inlineCode(getDisplayName(result.githubRepo))}](https://github.com/${getFullName(result.githubRepo)})*`
+    : `*Directory: ${inlineCode(formatPath(result.rootDir))}*`;
 
   const lines: string[] = ['# 📁 Project Context', sourceLine, ''];
 
@@ -60,8 +61,8 @@ export function formatFull(result: ScanResult): string {
 
   lines.push('## Overview');
   lines.push(`- **Stack:** ${tech}`);
-  lines.push(`- **Files:** ${result.files.length.toLocaleString()}`);
-  lines.push(`- **Lines:** ${totalLines.toLocaleString()}`);
+  lines.push(`- **Files:** ${result.files.length.toLocaleString('en-US')}`);
+  lines.push(`- **Lines:** ${totalLines.toLocaleString('en-US')}`);
   lines.push(`- **Size:** ~${(totalChars / 1024).toFixed(1)} KB`);
   lines.push('');
   lines.push('## Structure');
@@ -78,16 +79,15 @@ export function formatFull(result: ScanResult): string {
   for (const f of result.files) {
     const header = getFileHeader(f);
     lines.push(header);
-    lines.push(`*${f.lineCount.toLocaleString()} lines • ${f.charCount.toLocaleString()} chars*`);
+    lines.push(`*${f.lineCount.toLocaleString('en-US')} lines • ${f.charCount.toLocaleString('en-US')} chars*`);
     lines.push('');
-    if (result.config.lineNumbers) {
+    if (lineNumbers) {
       lines.push(LINE_NUMBERS_NOTE);
       lines.push('');
     }
-    lines.push(`\`\`\`${f.language}`);
-    const content = result.config.lineNumbers ? addLineNumbers(f.content) : f.content;
-    lines.push(content);
-    lines.push('```');
+    const content = lineNumbers ? addLineNumbers(f.content) : f.content;
+    const fence = delimiter(content, 3);
+    lines.push(fence + f.language, content, fence);
     lines.push('');
   }
 
@@ -96,7 +96,7 @@ export function formatFull(result: ScanResult): string {
 
 function formatPath(path: string): string {
   const home = homedir();
-  if (path.startsWith(home)) {
+  if (path === home || path.startsWith(home + sep)) {
     return `~${path.slice(home.length)}`;
   }
   return path;
@@ -113,10 +113,10 @@ function formatTree(nodes: TreeNode[], lines: string[], prefix: string): void {
     }
 
     const icon = node.isDir ? '📁' : '📄';
-    let line = `${prefix}${connector} ${icon} ${node.name}`;
+    let line = `${prefix}${connector} ${icon} ${displayPath(node.name)}`;
 
     if (!node.isDir && node.included) {
-      line += ` (${node.lines.toLocaleString()}L)`;
+      line += ` (${node.lines.toLocaleString('en-US')}L)`;
     }
 
     lines.push(line);
@@ -161,5 +161,22 @@ function getFileHeader(f: FileInfo): string {
     }
   }
 
-  return `### ${icon} \`${f.relativePath}\``;
+  return `### ${icon} ${inlineCode(f.relativePath)}`;
+}
+
+function displayPath(path: string): string {
+  return path.replace(/[\x00-\x1f\x7f]/g, c => c === '\x7f' ? '\\x7f' : JSON.stringify(c).slice(1, -1));
+}
+
+function delimiter(text: string, minimum: number): string {
+  let length = minimum;
+  for (const match of text.matchAll(/`+/g)) length = Math.max(length, match[0].length + 1);
+  return '`'.repeat(length);
+}
+
+function inlineCode(path: string): string {
+  const text = displayPath(path);
+  const marker = delimiter(text, 1);
+  const padding = /^[` ]|[` ]$/.test(text) ? ' ' : '';
+  return marker + padding + text + padding + marker;
 }
