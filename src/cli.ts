@@ -47,7 +47,7 @@ program
   .option('--include-css', 'Include CSS files')
   .option('--include-sql', 'Include SQL files')
   .option('--include-csv', 'Include CSV files')
-  .option('--include-markdown', 'Include Markdown files')
+  .option('--include-markdown', 'Allow Markdown matching config patterns. Ordinary Markdown is included by default. Use --include for LICENSE.md, CHANGELOG.md or "docs/**/*.md"')
 
   // Large files
   .option('--max-file-chars <n>', 'Max chars per file', String(Defaults.MAX_FILE_CHARS))

@@ -82,6 +82,19 @@ test('explicit includes recover default skips but respect excludes and ignores',
     ['tests/a.ts', 'tests/b.ts', 'tests/c.ts']);
 });
 
+test('Markdown is included by default and named skips require explicit includes', t => {
+  const { paths, invoke } = fixture(t, {
+    'guide.md': '', 'notes.markdown': '', 'page.rst': '', '.prettierrc.md': '',
+    'LICENSE.md': '', 'CHANGELOG.md': '', 'docs/topic.md': '',
+  });
+  const ordinary = ['guide.md', 'notes.markdown', 'page.rst'];
+  assert.deepEqual(paths(), ordinary);
+  assert.deepEqual(paths('--include-markdown'), ['.prettierrc.md', ...ordinary]);
+  assert.deepEqual(paths('--include', 'LICENSE.md', 'CHANGELOG.md', 'docs/**/*.md'),
+    ['CHANGELOG.md', 'docs/topic.md', 'guide.md', 'LICENSE.md', 'notes.markdown', 'page.rst']);
+  assert.match(invoke('--help').replace(/\s+/g, ' '), /--include-markdown .*included by default/i);
+});
+
 test('ignore rules are scoped and nested overrides work', t => {
   const { paths } = fixture(t, {
     '.gitignore': '*.generated\n', 'sub/.gitignore': '!keep.generated\n/local.ts\n',

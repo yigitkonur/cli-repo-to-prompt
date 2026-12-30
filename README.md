@@ -98,8 +98,11 @@ cli-repo-to-prompt --include "*.py" --include-only
 # Exclude test files
 cli-repo-to-prompt --exclude "*.test.ts" --exclude "*.spec.ts"
 
-# Include data files and Markdown
-cli-repo-to-prompt --include-json --include-yaml --include-markdown
+# Add JSON and YAML. Ordinary Markdown is included by default.
+cli-repo-to-prompt --include-json --include-yaml
+
+# Restore specific Markdown files and a skipped directory
+cli-repo-to-prompt . --include LICENSE.md CHANGELOG.md "docs/**/*.md"
 
 # Limit depth
 cli-repo-to-prompt --max-depth 3
@@ -190,7 +193,7 @@ console.log(result.skipped, summary, preview.content);
 |--------|-------------|
 | `--include-json` | Include JSON files |
 | `--include-yaml` | Include YAML/YML files |
-| `--include-markdown` | Include Markdown files |
+| `--include-markdown` | Ordinary `.md`, `.markdown` and `.rst` files are included by default. This flag also admits files matching configuration patterns such as `.prettierrc.md`. Use `--include` for skipped names like `LICENSE.md` and `CHANGELOG.md` or paths under `docs/`. |
 | `--include-html` | Include HTML files |
 | `--include-css` | Include CSS files |
 | `--include-sql` | Include SQL files |
